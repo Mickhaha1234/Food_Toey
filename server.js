@@ -1,46 +1,76 @@
-const express = require('express');
-const cors = require('cors');
-const multer = require('multer');
-const upload = multer();
-const app = express();
+const fs = require('fs');
+const path = require('path');
 
-app.use(cors());
-app.use(express.json());
+const DATA_FILE = path.join(__dirname, 'store-data.json');
 
-const SLIPOK_URL = 'https://api.slipok.com/api/line/apikey/83024';
-const SLIPOK_KEY = 'SLIPOKRFCSHLE';
+// โหลดข้อมูลเริ่มต้นถ้ายังไม่มีไฟล์
+const getDefaultData = () => ({
+  settings: { shopName: 'ร้านอาหารของคุณโต๋', tagline: 'อร่อย สะอาด สดใหม่ทุกวัน', promptpayId: '0955048771', deliveryFee: 40, orderPrefix: 'SD', maxQtyPerItem: 20, acceptingOrders: true },
+  products: [],
+  addons: [],
+  orders: []
+});
 
-// API เช็กสลิป
-app.post('/api/verify-slip', upload.single('slip'), async (req, res) => {
+// อ่านข้อมูลจากเซิร์ฟเวอร์
+app.get('/api/store', (req, res) => {
   try {
-    if (!req.file) {
-      return res.status(400).json({ success: false, message: 'ไม่พบไฟล์สลิป' });
+    if (!fs.existsSync(DATA_FILE)) {
+      fs.writeFileSync(DATA_FILE, JSON.stringify(getDefaultData(), null, 2));
     }
-
-    const expectedAmount = req.body.amount;
-    const formData = new FormData();
-    const blob = new Blob([req.file.buffer], { type: req.file.mimetype });
-    formData.append('files', blob, req.file.originalname);
-    if (expectedAmount) {
-      formData.append('amount', expectedAmount);
-    }
-
-    const response = await fetch(SLIPOK_URL, {
-      method: 'POST',
-      headers: { 'x-authorization': SLIPOK_KEY },
-      body: formData
-    });
-
-    const result = await response.json();
-    res.json(result);
+    const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    res.json({ success: true, data });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, message: 'ไม่สามารถติดต่อเซิร์ฟเวอร์ SlipOK ได้' });
+    res.status(500).json({ success: false, message: 'อ่านข้อมูลไม่สำเร็จ' });
   }
 });
 
-// ใช้ PORT ที่ Cloud จัดการให้ หรือ 3000 สำหรับรันในเครื่อง
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log(`Server is running on port ${PORT}`);
+// บันทึกข้อมูลร้านค้า (จากหน้าแอดมิน)
+app.post('/api/store', (req, res) => {
+  try {
+    const newData = req.body;
+    let currentData = {};
+    if (fs.existsSync(DATA_FILE)) {
+      currentData = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    }
+    
+    // อัปเดตเฉพาะข้อมูลร้าน เมนู และ Add-on โดยเก็บออเดอร์เดิมไว้
+    const savedData = {
+      settings: newData.settings || currentData.settings,
+      products: newData.products || currentData.products || [],
+      addons: newData.addons || currentData.addons || [],
+      orders: currentData.orders || []
+    };
+
+    fs.writeFileSync(DATA_FILE, JSON.stringify(savedData, null, 2));
+    res.json({ success: true, message: 'บันทึกข้อมูลสำเร็จ' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'บันทึกข้อมูลไม่สำเร็จ' });
+  }
+});
+
+// ดึงรายการออเดอร์
+app.get('/api/orders', (req, res) => {
+  try {
+    if (!fs.existsSync(DATA_FILE)) return res.json({ success: true, data: [] });
+    const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    res.json({ success: true, data: data.orders || [] });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'ดึงออเดอร์ไม่สำเร็จ' });
+  }
+});
+
+// บันทึกออเดอร์ใหม่ (เมื่อลูกค้าสั่งซื้อสำเร็จ)
+app.post('/api/orders', (req, res) => {
+  try {
+    const newOrder = req.body;
+    let data = fs.existsSync(DATA_FILE) ? JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) : getDefaultData();
+    
+    if (!data.orders) data.orders = [];
+    data.orders.unshift(newOrder); // เอาออเดอร์ใหม่ไว้บนสุด
+    
+    fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
+    res.json({ success: true, orderNo: newOrder.order_no });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'บันทึกออเดอร์ไม่สำเร็จ' });
+  }
 });
